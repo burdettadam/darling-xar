@@ -6,6 +6,7 @@
 #include <darling_xar.h>
 #include <xar.h>
 #include <libxml/tree.h>
+#include <libxml/hash.h>
 #include <libxml/xmlwriter.h>
 #include <errno.h>
 #include <limits.h>
@@ -56,11 +57,13 @@ struct __xar_signature_t {
 struct __xar_t {
     /* The CLI uses xar_prop_get on the archive to query the TOC. */
     File toc;
-    File *last;
+    File *last, *emitting;
     Subdoc *docs;
     Signature *signatures;
+    xmlHashTablePtr paths;
     xmlDocPtr doc;
     xmlNodePtr current, options;
+    size_t block_size;
     int fd, writing, failed, started;
     xar_header_t header;
     off_t heap, end;
@@ -92,7 +95,9 @@ LOCAL int load_extras(Archive *x);
 LOCAL void free_extras(Archive *x);
 LOCAL void writer_hooks(Archive *x);
 LOCAL int emit_node(xmlTextWriterPtr w, xmlNodePtr n);
+LOCAL File *lookup(Archive *x, const char *path);
 LOCAL File *new_file(Archive *x, xmlNodePtr node, const char *path);
 LOCAL int failure(Archive *x, xar_file_t file, const char *message);
 LOCAL struct archive *member_reader(Archive *x, xar_file_t file, struct archive_entry **entry);
+LOCAL int include_property(void *context, const char *name);
 LOCAL int begin_output(Archive *x);

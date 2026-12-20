@@ -298,19 +298,55 @@ static int member(void *ctx, void *writer, struct archive_entry *entry)
     const char *path = archive_entry_pathname(entry);
     if (!path)
         return -1;
-    for (File *f = X(ctx)->toc.next; f; f = f->next) {
-        if (strcmp(f->path, path))
-            continue;
-        for (xmlNodePtr n = f->node->children; n; n = n->next) {
-            if (named(n, "file") || named(n, "name") || named(n, "type") || named(n, "data"))
-                continue;
-            if (emit_node(writer, n))
-                return -1;
-        }
-        break;
+    File *f = lookup(X(ctx), path);
+    X(ctx)->emitting = NULL;
+    if (!f)
+        return 0;
+    for (xmlAttrPtr attr = f->node->properties; attr; attr = attr->next) {
+        if (!xmlStrEqual(attr->name, XML("id")) &&
+            xmlTextWriterWriteAttribute(writer, attr->name, attr->children ?
+                attr->children->content : XML("")) < 0)
+            return -1;
     }
+    for (xmlNodePtr n = f->node->children; n; n = n->next) {
+        if (named(n, "file") || named(n, "name") || named(n, "type") || named(n, "data"))
+            continue;
+        if (include_property(ctx, STR(n->name)) && emit_node(writer, n))
+            return -1;
+    }
+    X(ctx)->emitting = f;
     return 0;
 }
+static int original_field(void *ctx, const char *key)
+{
+    File *f = X(ctx)->emitting;
+    if (f && strcmp(key, "type") && strcmp(key, "data") && property(f->node, key, 0))
+        return 0;
+    return include_property(ctx, key);
+}
+/* libxar places script annotations under data/contents. Use the script
+ * already detected by the shared writer, without a second input pass. */
+static int data_fields(void *ctx, void *writer, const char *interpreter)
+{
+    File *file = X(ctx)->emitting;
+    xmlNodePtr data = file ? property(file->node, "data", 0) : NULL;
+    for (xmlNodePtr n = data ? data->children : NULL; n; n = n->next) {
+        if (named(n, "size") || !include_property(ctx, STR(n->name)))
+            continue;
+        if (named(n, "offset") || named(n, "length") || named(n, "encoding") ||
+            named(n, "archived-checksum") || named(n, "extracted-checksum") ||
+            emit_node(writer, n))
+            return -1;
+    }
+    if (!interpreter || !*interpreter || !include_property(ctx, "contents") ||
+        property(data, "contents", 0))
+        return 0;
+    return xmlTextWriterStartElement(writer, XML("contents")) < 0 ||
+        xmlTextWriterWriteElement(writer, XML("type"), XML("script")) < 0 ||
+        xmlTextWriterWriteElement(writer, XML("interpreter"), XML(interpreter)) < 0 ||
+        xmlTextWriterEndElement(writer) < 0;
+}
+
 static int sign_digest(void *ctx, const unsigned char *digest, size_t length,
     unsigned char *out, size_t available)
 {
@@ -334,5 +370,8 @@ static int sign_digest(void *ctx, const unsigned char *digest, size_t length,
 }
 void writer_hooks(Archive *x)
 {
-    x->hooks = (struct darling_xar_writer){x, subdocs, toc, member, sign_digest, 0, NULL};
+    x->hooks = (struct darling_xar_writer){
+        .context = x, .subdocs = subdocs, .toc = toc, .member = member,
+        .sign = sign_digest, .include_property = original_field, .data = data_fields
+    };
 }

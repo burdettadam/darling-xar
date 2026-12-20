@@ -1,5 +1,6 @@
 #include "private.h"
 #include <time.h>
+#include <sys/acl.h>
 
 struct stream_state {
     struct archive *reader;
@@ -132,6 +133,11 @@ int32_t xar_extract_tofile(xar_t x, xar_file_t f, const char *path)
         ARCHIVE_EXTRACT_SECURE_NODOTDOT | ARCHIVE_EXTRACT_SAFE_WRITES;
     const char *suid = xar_opt_get(x, XAR_OPT_SAVESUID);
     const char *ownership = xar_opt_get(x, XAR_OPT_OWNERSHIP);
+    if (ownership && strcmp(ownership, XAR_OPT_VAL_NUMERIC) &&
+        strcmp(ownership, XAR_OPT_VAL_SYMBOLIC)) {
+        archive_read_free(in);
+        return failure(X(x), f, "Invalid ownership option");
+    }
     if (ownership) {
         flags |= ARCHIVE_EXTRACT_OWNER;
         if (!strcmp(ownership, XAR_OPT_VAL_NUMERIC)) {
@@ -139,15 +145,40 @@ int32_t xar_extract_tofile(xar_t x, xar_file_t f, const char *path)
             archive_entry_set_gname(e, NULL);
         }
     }
-    if (!suid || strcmp(suid, XAR_OPT_VAL_TRUE))
-        archive_entry_set_perm(e, archive_entry_perm(e) & 0777);
+    if (!property(f->node, "mode", 0)) {
+        /* Let the disk writer apply the caller's umask. Explicit zero and
+         * all-access modes are different from an omitted mode. */
+        flags &= ~ARCHIVE_EXTRACT_PERM;
+        archive_entry_set_perm(e, archive_entry_filetype(e) == AE_IFDIR ? 0777 : 0666);
+    } else if (!ownership && (!suid || strcmp(suid, XAR_OPT_VAL_TRUE))) {
+        archive_entry_set_perm(e, archive_entry_perm(e) & ~(S_ISUID | S_ISGID));
+    }
     const char *link = archive_entry_hardlink(e);
     if (link && !xar_path_issane((char *)link)) {
         archive_read_free(in);
         return failure(X(x), f, "Invalid hard link");
     }
     archive_entry_set_pathname(e, path);
-    int rc = archive_read_extract(in, e, flags);
+    const char *access = NULL, *defaults = NULL, *extended = NULL;
+    xar_prop_get(f, "acl/access", &access);
+    xar_prop_get(f, "acl/default", &defaults);
+    xar_prop_get(f, "acl/appleextended", &extended);
+    int rc = ARCHIVE_FATAL;
+#ifdef __APPLE__
+    acl_t acl = extended ? acl_from_text(extended) : NULL;
+    if (!access && !defaults && (!extended || acl)) {
+        rc = archive_read_extract(in, e, flags);
+        if (rc == ARCHIVE_OK && acl && acl_set_link_np(path, ACL_TYPE_EXTENDED, acl))
+            rc = ARCHIVE_FATAL;
+    }
+    if (acl)
+        acl_free(acl);
+#else
+    if (!extended &&
+        (!access || !archive_entry_acl_from_text(e, access, ARCHIVE_ENTRY_ACL_TYPE_ACCESS)) &&
+        (!defaults || !archive_entry_acl_from_text(e, defaults, ARCHIVE_ENTRY_ACL_TYPE_DEFAULT)))
+        rc = archive_read_extract(in, e, flags);
+#endif
     if (rc != ARCHIVE_OK)
         failure(X(x), f, archive_error_string(in));
     archive_read_free(in);

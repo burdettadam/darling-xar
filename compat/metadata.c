@@ -218,19 +218,57 @@ int32_t xar_opt_set(xar_t x, const char *key, const char *v)
 {
     if (!x || !key || !v)
         return -1;
-    if (x->writing && (!strcmp(key, XAR_OPT_PROPINCLUDE) ||
-        !strcmp(key, XAR_OPT_PROPEXCLUDE) || (!strcmp(v, XAR_OPT_VAL_TRUE) &&
-        (!strcmp(key, XAR_OPT_LINKSAME) || !strcmp(key, XAR_OPT_COALESCE)))))
-        return failure(X(x), NULL, "Unsupported archive deduplication or property filter");
+    if (!strcmp(key, XAR_OPT_RSIZE)) {
+        char *end;
+        unsigned long requested = strtoul(v, &end, 10);
+        if (*end || !requested || *v == '-')
+            return -1;
+        X(x)->block_size = requested > 65536 ? 65536 : requested;
+    }
+    if (!strcmp(key, XAR_OPT_PROPINCLUDE) || !strcmp(key, XAR_OPT_PROPEXCLUDE)) {
+        if (x->started || !xmlNewTextChild(x->options, NULL, XML(key), XML(v)))
+            return failure(X(x), NULL, "Cannot set property filter");
+    }
     if (x->writing && (!strcmp(key, XAR_OPT_TOCCKSUM) || !strcmp(key, XAR_OPT_FILECKSUM))) {
-        if (x->started || (strcmp(v, "sha1") && strcmp(v, "sha256") && strcmp(v, "sha512")))
+        if (x->started || (strcmp(v, "sha1") && strcmp(v, "sha256") && strcmp(v, "sha512") && strcmp(v, "none")))
             return failure(X(x), NULL, "Unsupported or late checksum selection");
     }
     return attr_set(x->options, NULL, key, v);
 }
+int include_property(void *context, const char *name)
+{
+    int included = 0, excluded = 0;
+    for (xmlNodePtr n = X(context)->options->children; n; n = n->next) {
+        int match = value(n) && !strcmp(value(n), name);
+        if (named(n, XAR_OPT_PROPINCLUDE)) {
+            if (match)
+                return 1;
+            included = 1;
+        } else if (named(n, XAR_OPT_PROPEXCLUDE) && match) {
+            excluded = 1;
+        }
+    }
+    return !included && !excluded;
+}
+
 int32_t xar_opt_unset(xar_t x, const char *key)
 {
-    return x && key ? xmlUnsetProp(x->options, XML(key)) : -1;
+    if (x && key) {
+        xmlNodePtr next;
+        for (xmlNodePtr n = x->options->children; n; n = next) {
+            next = n->next;
+            if (named(n, key)) {
+                xmlUnlinkNode(n);
+                xmlFreeNode(n);
+            }
+        }
+    }
+    if (!x || !key)
+        return -1;
+    if (!strcmp(key, XAR_OPT_RSIZE))
+        X(x)->block_size = 65536;
+    xmlUnsetProp(x->options, XML(key));
+    return 0;
 }
 
 void xar_register_errhandler(xar_t x, err_handler cb, void *context)

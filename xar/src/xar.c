@@ -41,16 +41,12 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <netinet/in.h>
-#include <libxml/xmlreader.h>
-#include <libxml/xmlwriter.h>
-#include <libxml/xmlstring.h>
 #include <limits.h>
 #include <getopt.h>
 #include <regex.h>
 #include <errno.h>
 #include <time.h>
 #include "xar.h"
-#include "config.h"
 #define SYMBOLIC 1
 #define NUMERIC  2
 static int Perms = 0;
@@ -589,6 +585,8 @@ static int list(const char *filename, int arglen, char *args[]) {
 	}
 
 	xar_iter_free(i);
+	if (Subdoc)
+		extract_subdoc(x, SubdocName);
 	xar_close(x);
 
 	for(lnodei = list_files; lnodei != NULL; ) {
@@ -625,48 +623,20 @@ static int dump_toc_chksum(const char *filename)
 		exit(1);
 	}
 	
-	// locate data to sign
-	const char *value;
-	if( 0 != xar_prop_get((xar_file_t)x, "checksum/offset" ,&value) ) {
-		fprintf(stderr, "Could not locate checksum/offset in archive.\n");
-		exit(1);
-	}
-	
-	uint32_t dataToSignOffset = xar_get_heap_offset(x);
-	dataToSignOffset += strtoull(value, (char **)NULL, 10);
-	if( 0 != xar_prop_get((xar_file_t)x, "checksum/size" ,&value) ) {
-		fprintf(stderr, "Could not locate checksum/size in archive.\n");
-		exit(1);
-	}
-	
-	uint32_t dataToSignSize = strtoull(value, (char **)NULL, 10);
+	size_t size = 0;
+	unsigned char *buffer = xar_get_toc_checksum(x, &size);
+	int32_t algorithm = xar_get_toc_checksum_type(x);
 	xar_close(x);
-	
-	// now get data to be signed, using offset and size
-	FILE *file = fopen(filename, "r");
-	if (!file) {
-		fprintf(stderr, "Could not open %s for reading data to sign!\n", filename);
-		exit(1);
-	}
-	fseek(file, dataToSignOffset, SEEK_SET);
-	unsigned char *buffer = malloc(dataToSignSize);
-	int i = fread(buffer, dataToSignSize, 1, file);
-	if (i != 1) {
-		fprintf(stderr, "Failed to read data to sign from %s!\n", filename);
-		exit(1);
-	}
+	if (!buffer)
+		return 1;
 	printf("Checksum: ");
-	for (int i = 0; i < dataToSignSize; i++)
+	for (size_t i = 0; i < size; i++)
 		printf("%02x", buffer[i]);
 	printf("\n");
 	free(buffer);
-	
-	xar_header_t xh;
-	fseek(file, 0, SEEK_SET);
-	i = fread(&xh, sizeof(xh), 1, file);
-	
+
 	printf("Algorithm: ");
-	switch( ntohl(xh.cksum_alg) ) {
+	switch( algorithm ) {
 		case XAR_CKSUM_NONE: printf("NONE\n");
 			break;
 		case XAR_CKSUM_SHA1: printf("SHA1\n");
@@ -682,7 +652,6 @@ static int dump_toc_chksum(const char *filename)
 	}
 	
 	fflush(stdout);
-	fclose(file);
 	
 	return 0;
 }
@@ -1206,6 +1175,8 @@ int main(int argc, char *argv[]) {
 			ret = list(filename, arglen, args);
 			for( i = 0; i < arglen; i++ )
 				free(args[i]);
+			free(args);
+			return ret;
 		case  6 :
 		case 's':
 			x = xar_open(filename, READ);

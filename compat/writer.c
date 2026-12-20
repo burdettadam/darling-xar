@@ -1,6 +1,25 @@
 #include "private.h"
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/acl.h>
+
+/* Compare actual stored bytes before sharing a range or a hard link.
+ * libarchive has already filtered candidates by size, codec and digest. */
+static int identical(int fd, uint64_t first, uint64_t second, uint64_t length)
+{
+    unsigned char a[16384], b[16384];
+    while (length) {
+        size_t n = length > sizeof(a) ? sizeof(a) : (size_t)length;
+        if (read_at(fd, a, n, first) || read_at(fd, b, n, second))
+            return -1;
+        if (memcmp(a, b, n))
+            return 0;
+        first += n;
+        second += n;
+        length -= n;
+    }
+    return 1;
+}
 
 int begin_output(Archive *x)
 {
@@ -8,6 +27,14 @@ int begin_output(Archive *x)
         return -1;
     if (x->started)
         return 0;
+    const char *toc = xar_opt_get(x, XAR_OPT_TOCCKSUM);
+    if (x->signatures && (!toc || !strcmp(toc, XAR_OPT_VAL_NONE)))
+        return failure(x, NULL, "Cannot sign an archive without a TOC checksum");
+    const char *links = xar_opt_get(x, XAR_OPT_LINKSAME);
+    const char *reuse = xar_opt_get(x, XAR_OPT_COALESCE);
+    x->hooks.link_same = links && !strcmp(links, XAR_OPT_VAL_TRUE);
+    if (x->hooks.link_same || (reuse && !strcmp(reuse, XAR_OPT_VAL_TRUE)))
+        x->hooks.reuse = identical;
     x->links = archive_entry_linkresolver_new();
     if (!x->links)
         return failure(x, NULL, "Cannot track hard links");
@@ -24,14 +51,6 @@ int begin_output(Archive *x)
         return failure(x, NULL, archive_error_string(out));
     x->started = 1;
     return 0;
-}
-
-static File *lookup(Archive *x, const char *path)
-{
-    for (File *f = x->toc.next; f; f = f->next)
-        if (!strcmp(f->path, path))
-            return f;
-    return NULL;
 }
 
 static File *record(Archive *x, const char *path, struct archive_entry *e)
@@ -89,6 +108,10 @@ static xar_file_t add(Archive *x, xar_file_t parent, const char *name, struct ar
         if (!e || extra)
             goto error;
     }
+    if (!include_property(x, "ea"))
+        archive_entry_xattr_clear(e);
+    if (!include_property(x, "data"))
+        archive_entry_set_size(e, 0);
     file = record(x, path, e);
     x->hooks.compression = xar_opt_get(x, XAR_OPT_COMPRESSION);
     if (!file || archive_write_header(x->out, e) != ARCHIVE_OK)
@@ -97,7 +120,7 @@ static xar_file_t add(Archive *x, xar_file_t parent, const char *name, struct ar
     if (archive_entry_filetype(e) == AE_IFREG && !archive_entry_hardlink(e)) {
         char buffer[65536];
         while (remaining > 0) {
-            size_t part = (uint64_t)remaining > sizeof(buffer) ? sizeof(buffer) : (size_t)remaining;
+            size_t part = (uint64_t)remaining > x->block_size ? x->block_size : (size_t)remaining;
             ssize_t count;
             if (source)
                 count = archive_read_data(source, buffer, part);
@@ -156,6 +179,34 @@ xar_file_t xar_add_folder(xar_t x, xar_file_t p, const char *name, struct stat *
     archive_entry_free(e);
     return f;
 }
+/* XAR represents ACLs as platform text. The generic XAR format currently
+ * recognizes the elements but leaves translating them to the host API. */
+static int store_acl(xar_file_t file, const char *path, acl_type_t type, const char *key)
+{
+    acl_t acl = acl_get_file(path, type);
+    if (!acl)
+        return errno == ENOTSUP || errno == ENOSYS || errno == ENOENT
+#ifndef __APPLE__
+            || errno == ENODATA
+#endif
+            ? 0 : -1;
+    acl_entry_t entry;
+    int result = 0;
+#ifdef __APPLE__
+    int present = acl_get_entry(acl, ACL_FIRST_ENTRY, &entry) == 0;
+#else
+    int present = acl_get_entry(acl, ACL_FIRST_ENTRY, &entry) == 1;
+#endif
+    if (present) {
+        char *text = acl_to_text(acl, NULL);
+        result = text ? xar_prop_set(file, key, text) : -1;
+        if (text)
+            acl_free(text);
+    }
+    acl_free(acl);
+    return result;
+}
+
 xar_file_t xar_add_frompath(xar_t x, xar_file_t parent, const char *name, const char *path)
 {
     struct archive *disk = archive_read_disk_new();
@@ -181,6 +232,15 @@ xar_file_t xar_add_frompath(xar_t x, xar_file_t parent, const char *name, const 
         archive_entry_set_symlink_type(e, S_ISDIR(st.st_mode) ?
             AE_SYMLINK_TYPE_DIRECTORY : AE_SYMLINK_TYPE_FILE);
     f = add(X(x), parent, name, e, fd, NULL, NULL);
+    if (f && archive_entry_filetype(e) != AE_IFLNK && include_property(X(x), "acl")) {
+#ifdef __APPLE__
+        if (store_acl(f, path, ACL_TYPE_EXTENDED, "acl/appleextended"))
+#else
+        if (store_acl(f, path, ACL_TYPE_ACCESS, "acl/access") ||
+            (S_ISDIR(st.st_mode) && store_acl(f, path, ACL_TYPE_DEFAULT, "acl/default")))
+#endif
+            f = NULL;
+    }
 done:
     if (!f && x && !x->failed)
         failure(X(x), NULL, "Cannot read input path");
@@ -202,5 +262,26 @@ xar_file_t xar_add_from_archive(xar_t x, xar_file_t parent, const char *name, xa
         return NULL;
     xar_file_t output = add(X(x), parent, name, entry, -1, NULL, in);
     archive_read_free(in);
+    if (!output)
+        return NULL;
+    /* The writer regenerates heap offsets, codecs, checksums and file IDs.
+     * Copy opaque annotations and ACLs without importing stale offsets. */
+    for (xmlAttrPtr attr = f->node->properties; attr; attr = attr->next) {
+        if (!xmlStrEqual(attr->name, XML("id")) &&
+            xar_attr_set(output, NULL, STR(attr->name), attribute(f->node, STR(attr->name))))
+            goto failed;
+    }
+    for (xmlNodePtr n = f->node->children; n; n = n->next) {
+        if (n->type != XML_ELEMENT_NODE || named(n, "file") || named(n, "name") ||
+            named(n, "type") || named(n, "data") || named(n, "ea") || named(n, "device") ||
+            named(n, "link") || named(n, "flags") || named(n, "ext2"))
+            continue;
+        xmlNodePtr copy = xmlDocCopyNode(n, x->doc, 1);
+        if (!copy || !xmlAddChild(output->node, copy))
+            goto failed;
+    }
     return output;
+failed:
+    failure(X(x), output, "Cannot copy member properties");
+    return NULL;
 }

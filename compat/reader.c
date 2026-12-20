@@ -35,7 +35,7 @@ static la_ssize_t read_block(struct archive *a, void *context, const void **data
     *data = c->buf;
     ssize_t n;
     do {
-        n = pread(c->x->fd, c->buf, sizeof(c->buf), c->pos);
+        n = pread(c->x->fd, c->buf, c->x->block_size, c->pos);
     } while (n < 0 && errno == EINTR);
     if (n > 0)
         c->pos += n;
@@ -147,13 +147,19 @@ fail:
     return NULL;
 }
 
+File *lookup(Archive *x, const char *path)
+{
+    return xmlHashLookup(x->paths, XML(path));
+}
+
 File *new_file(Archive *x, xmlNodePtr node, const char *path)
 {
     File *f = calloc(1, sizeof(*f));
     if (!f)
         return NULL;
     f->path = strdup(path);
-    if (!f->path) {
+    if (!f->path || xmlHashAddEntry(x->paths, XML(path), f)) {
+        free(f->path);
         free(f);
         return NULL;
     }
@@ -259,6 +265,35 @@ static int load(Archive *x, const void *expected, size_t length)
     return load_extras(x);
 }
 
+/* Independent cursors need a seekable descriptor. Only standard input
+ * needs a spool, automatically removed on every return path. */
+static int archive_fd(const char *path, int flags)
+{
+    if (strcmp(path, "-"))
+        return open(path, O_CLOEXEC | (flags == READ ? O_RDONLY : O_WRONLY | O_CREAT | O_TRUNC), 0644);
+    if (flags == WRITE)
+        return dup(STDOUT_FILENO);
+    FILE *spool = tmpfile();
+    if (!spool)
+        return -1;
+    unsigned char bytes[65536];
+    int fd = -1;
+    for (;;) {
+        ssize_t count = read(STDIN_FILENO, bytes, sizeof(bytes));
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (!count) {
+            if (!fflush(spool))
+                fd = dup(fileno(spool));
+            break;
+        }
+        if (count < 0 || fwrite(bytes, 1, count, spool) != (size_t)count)
+            break;
+    }
+    fclose(spool);
+    return fd;
+}
+
 xar_t xar_open_digest_verify(const char *path, int32_t flags, void *expected, size_t length)
 {
     if (!path || (flags != READ && flags != WRITE) || (!expected && length) ||
@@ -269,10 +304,12 @@ xar_t xar_open_digest_verify(const char *path, int32_t flags, void *expected, si
         return NULL;
     x->last = &x->toc;
     x->toc.owner = x;
-    x->fd = open(path, O_CLOEXEC | (flags == READ ? O_RDONLY : O_WRONLY | O_CREAT | O_TRUNC), 0666);
+    x->block_size = 65536;
+    x->fd = archive_fd(path, flags);
+    x->paths = xmlHashCreate(0);
     x->doc = xmlNewDoc(XML("1.0"));
     x->options = xmlNewNode(NULL, XML("options"));
-    if (x->fd < 0 || !x->doc || !x->options)
+    if (x->fd < 0 || !x->paths || !x->doc || !x->options)
         goto fail;
     if (flags == READ) {
         if (load(x, expected, length))
@@ -303,6 +340,8 @@ int xar_close(xar_t handle)
     Archive *x = X(handle);
     if (!x)
         return -1;
+    if (x->writing && !x->started && !x->failed && begin_output(x))
+        x->failed = 1;
     if (x->out) {
         if (x->failed)
             archive_write_fail(x->out);
@@ -316,6 +355,7 @@ int xar_close(xar_t handle)
     if (x->links)
         archive_entry_linkresolver_free(x->links);
     free_extras(x);
+    xmlHashFree(x->paths, NULL);
     while (x->toc.next) {
         File *f = x->toc.next;
         x->toc.next = f->next;
