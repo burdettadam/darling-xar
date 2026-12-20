@@ -28,7 +28,7 @@ xar_subdoc_t xar_subdoc_new(xar_t x, const char *name)
 }
 xar_subdoc_t xar_subdoc_first(xar_t x) { return x ? x->docs : NULL; }
 xar_subdoc_t xar_subdoc_next(xar_subdoc_t s) { return s ? s->next : NULL; }
-const char *xar_subdoc_name(xar_subdoc_t s) { return s ? attribute(s->node, "subdoc_name") : NULL; }
+const char *xar_subdoc_name(xar_subdoc_t s) { return s ? node_attribute(s->node, "subdoc_name") : NULL; }
 void xar_subdoc_remove(xar_subdoc_t s)
 {
     if (!s)
@@ -192,7 +192,7 @@ uint8_t xar_signature_copy_signed_data(xar_signature_t s, uint8_t **data, uint32
 int load_extras(Archive *x)
 {
     for (xmlNodePtr n = xmlDocGetRootElement(x->doc)->children; n; n = n->next)
-        if (named(n, "subdoc") && (!attribute(n, "subdoc_name") || !attach(x, n)))
+        if (named(n, "subdoc") && (!node_attribute(n, "subdoc_name") || !attach(x, n)))
             return -1;
     for (xmlNodePtr n = x->toc.node->children; n; n = n->next) {
         int extended = named(n, "x-signature");
@@ -203,7 +203,7 @@ int load_extras(Archive *x)
             offset > (uint64_t)(x->end - x->heap) || offset > SIZE_MAX ||
             size > (uint64_t)(x->end - x->heap) - offset || size > UINT32_MAX)
             return -1;
-        Signature *s = signature(x, attribute(n, "style"), (uint32_t)size, extended);
+        Signature *s = signature(x, node_attribute(n, "style"), (uint32_t)size, extended);
         if (!s)
             return -1;
         s->offset = (size_t)offset;

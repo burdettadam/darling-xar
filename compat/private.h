@@ -87,7 +87,7 @@ struct __xar_t {
 
 LOCAL xmlNodePtr property(xmlNodePtr base, const char *path, int create);
 LOCAL const char *value(xmlNodePtr n);
-LOCAL const char *attribute(xmlNodePtr n, const char *key);
+LOCAL const char *node_attribute(xmlNodePtr n, const char *key);
 LOCAL int named(xmlNodePtr n, const char *name);
 LOCAL int number(xmlNodePtr n, const char *key, uint64_t *out);
 LOCAL int read_at(int fd, void *data, size_t length, off_t pos);

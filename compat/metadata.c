@@ -36,7 +36,7 @@ const char *value(xmlNodePtr n)
         STR(n->children->content) : NULL;
 }
 
-const char *attribute(xmlNodePtr n, const char *key)
+const char *node_attribute(xmlNodePtr n, const char *key)
 {
     xmlAttrPtr a = n && key ? xmlHasProp(n, XML(key)) : NULL;
     return a && a->children ? STR(a->children->content) : NULL;
@@ -103,7 +103,7 @@ void xar_prop_unset(xar_file_t f, const char *key)
 }
 const char *xar_attr_get(xar_file_t f, const char *prop, const char *key)
 {
-    return f ? attribute(property(f->node, prop, 0), key) : NULL;
+    return f ? node_attribute(property(f->node, prop, 0), key) : NULL;
 }
 int32_t xar_attr_set(xar_file_t f, const char *p, const char *k, const char *v)
 {
@@ -203,7 +203,7 @@ int32_t xar_subdoc_prop_set(xar_subdoc_t s, const char *key, const char *v)
 }
 const char *xar_subdoc_attr_get(xar_subdoc_t s, const char *p, const char *key)
 {
-    return s ? attribute(property(s->node, p, 0), key) : NULL;
+    return s ? node_attribute(property(s->node, p, 0), key) : NULL;
 }
 int32_t xar_subdoc_attr_set(xar_subdoc_t s, const char *p, const char *k, const char *v)
 {
@@ -212,7 +212,7 @@ int32_t xar_subdoc_attr_set(xar_subdoc_t s, const char *p, const char *k, const 
 
 const char *xar_opt_get(xar_t x, const char *key)
 {
-    return x ? attribute(x->options, key) : NULL;
+    return x ? node_attribute(x->options, key) : NULL;
 }
 int32_t xar_opt_set(xar_t x, const char *key, const char *v)
 {

@@ -79,7 +79,7 @@ static int start(void *ctx, const char *name, const char **attrs)
             return -1;
     return 0;
 }
-static int characters(void *ctx, const char *s, size_t n)
+static int toc_characters(void *ctx, const char *s, size_t n)
 {
     Archive *x = ctx;
     if (!x->current)
@@ -132,7 +132,7 @@ static struct archive *scan(Archive *x, int metadata)
     if (!a || !c)
         goto fail;
     c->x = x;
-    c->events = (struct darling_xar_reader){x, verified, metadata ? start : NULL, characters, finish};
+    c->events = (struct darling_xar_reader){x, verified, metadata ? start : NULL, toc_characters, finish};
     if (darling_xar_read_format(a, &c->events) != ARCHIVE_OK ||
         archive_read_set_seek_callback(a, seek_block) != ARCHIVE_OK)
         goto fail;
@@ -191,7 +191,7 @@ static int index_files(Archive *x, xmlNodePtr parent, const char *prefix)
         if (!named(n, "file"))
             continue;
         xmlNodePtr field = property(n, "name", 0);
-        const char *name = value(field), *encoding = attribute(field, "enctype");
+        const char *name = value(field), *encoding = node_attribute(field, "enctype");
         if (!name)
             return -1;
         if (encoding && !strcmp(encoding, "base64")) {
@@ -253,7 +253,7 @@ static int load(Archive *x, const void *expected, size_t length)
         return -1;
     x->toc.node = property(root, "toc", 0);
     xmlNodePtr sum = property(x->toc.node, "checksum", 0);
-    const char *style = attribute(sum, "style");
+    const char *style = node_attribute(sum, "style");
     const char *algorithm = x->header.cksum_alg == XAR_CKSUM_SHA1 ? "sha1" :
         x->header.cksum_alg == XAR_CKSUM_SHA256 ? "sha256" : "sha512";
     if (!x->digest_size || !style || strcmp(style, algorithm))

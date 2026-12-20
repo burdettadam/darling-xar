@@ -268,7 +268,7 @@ xar_file_t xar_add_from_archive(xar_t x, xar_file_t parent, const char *name, xa
      * Copy opaque annotations and ACLs without importing stale offsets. */
     for (xmlAttrPtr attr = f->node->properties; attr; attr = attr->next) {
         if (!xmlStrEqual(attr->name, XML("id")) &&
-            xar_attr_set(output, NULL, STR(attr->name), attribute(f->node, STR(attr->name))))
+            xar_attr_set(output, NULL, STR(attr->name), node_attribute(f->node, STR(attr->name))))
             goto failed;
     }
     for (xmlNodePtr n = f->node->children; n; n = n->next) {
