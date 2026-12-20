@@ -51,8 +51,6 @@
 #include <time.h>
 #include "xar.h"
 #include "config.h"
-#include "filetree.h"
-#include "util.h"
 #define SYMBOLIC 1
 #define NUMERIC  2
 static int Perms = 0;
@@ -408,19 +406,7 @@ static int extract(const char *filename, int arglen, char *args[]) {
 			continue;
 		}
 		
-		// Sanity check if we have a symlink, that it's a valid path.
-		const char* kSymlinkName = "symlink"; // Why there is no const for this I have no idea.
-		if (strncmp(kSymlinkName, type, strlen(kSymlinkName)) == 0)
-		{
-			if (XAR_FILE(f)->children != NULL)
-			{
-				if (Verbose)
-					printf("Warning, children of \"%s\" will not extract because it's a symlink.\n", path);
-
-				XAR_ITER(iter)->nochild = 1; // Do no extract children of a symlink
-			}
-		}
-		
+		/* The adapter rejects child entries under non-directories at open. */
 		// This includes a null check
 		if (!xar_path_issane(path)) {
 			if (Verbose)
